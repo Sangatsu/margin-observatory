@@ -8,13 +8,21 @@ BASE=https://raw.githubusercontent.com/Sangatsu/margin-observatory/main/public
 STAGE=$(mktemp -d "$ROOT/.deploy-XXXXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 trap 'exit 1' HUP INT TERM
-for name in index.html robots.txt llms.txt; do
+ERROR_PAGES='error-400.html error-401.html error-403.html error-404.html error-500.html error-510.html'
+for name in index.html robots.txt llms.txt $ERROR_PAGES; do
   curl -fsSL --connect-timeout 15 --max-time 45 "$BASE/$name" -o "$STAGE/$name"
   [ -s "$STAGE/$name" ]
 done
 grep -Fq '<title>余白観測所</title>' "$STAGE/index.html"
 grep -Fq '# 余白観測所' "$STAGE/llms.txt"
+for name in $ERROR_PAGES; do
+  code=${name#error-}
+  code=${code%.html}
+  grep -Fq "<title>$code " "$STAGE/$name"
+  grep -Fq '余白観測所</title>' "$STAGE/$name"
+  grep -Fq '</html>' "$STAGE/$name"
+done
 chmod 644 "$STAGE/"*
-for name in robots.txt llms.txt index.html; do
+for name in robots.txt llms.txt $ERROR_PAGES index.html; do
   mv -f "$STAGE/$name" "$ROOT/$name"
 done
