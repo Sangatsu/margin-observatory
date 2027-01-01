@@ -248,7 +248,10 @@ def robots_agent(value):
     # RFC 9309 product tokens consist of letters, "_" and "-", with "*" as the fallback.
     if re.fullmatch(r"[a-zA-Z_-]+|\*", value):
         return value.lower()
-    # Compatibility: accept digits and an optional /version suffix in product names.
+    # Compatibility: recognize our full HTTP User-Agent when copied into robots.txt.
+    if value.lower() == USER_AGENT.lower():
+        return BOT_NAME.lower()
+    # Also accept digits and an optional /version suffix in product names.
     match = re.fullmatch(r"([a-zA-Z0-9_-]+)(?:/[a-zA-Z0-9._+-]+)?", value)
     return match[1].lower() if match else None
 
@@ -262,8 +265,8 @@ def robots_groups(text):
         if key == "user-agent" or re.match(r"^user-agent[\s=]", key):
             agent = robots_agent(value) if key == "user-agent" and separator else None
             # RFC 9309 groups share consecutive User-agent lines before their rules.
-            # Isolate malformed values so neither neighboring group inherits their rules.
-            if agents and (rules or delays or agent is None or agents[-1] is None):
+            # Keep malformed values in that sequence as names that cannot match.
+            if agents and (rules or delays):
                 yield agents, rules, delays
                 agents, rules, delays = [], [], []
             agents.append(agent)
