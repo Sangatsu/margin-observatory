@@ -3,12 +3,12 @@
 import argparse
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from email.message import Message
 from html.parser import HTMLParser
 import http.client
 import ipaddress
 import json
-import math
 from pathlib import Path
 import re
 import socket
@@ -21,6 +21,7 @@ from urllib.parse import quote, urlsplit
 BOT_NAME = "MarginObserverBot"
 USER_AGENT = f"{BOT_NAME}/1.0 (+https://margin.v0194102-ai.xyz/bot.html)"
 TIMEOUT = 15
+MAX_CRAWL_DELAY = 60
 MAX_BODY = 1024 * 1024
 LOG_FILE = Path(__file__).resolve().parents[1] / ".observations" / "observations.jsonl"
 UNRESERVED = string.ascii_letters + string.digits + "-._~"
@@ -243,23 +244,32 @@ def rule_matches(parts, anchored, resource):
     return start <= end
 
 
+def robots_agent(value):
+    # RFC 9309 product tokens consist of letters, "_" and "-", with "*" as the fallback.
+    if re.fullmatch(r"[a-zA-Z_-]+|\*", value):
+        return value.lower()
+    # Compatibility: accept digits and an optional /version suffix in product names.
+    match = re.fullmatch(r"([a-zA-Z0-9_-]+)(?:/[a-zA-Z0-9._+-]+)?", value)
+    return match[1].lower() if match else None
+
+
 def robots_groups(text):
     agents, rules, delays = [], [], []
     for line in text.split("\n"):
-        key, sep, value = line.partition("#")[0].partition(":")
-        if not sep:
-            continue
+        line = line.partition("#")[0].strip()
+        key, separator, value = line.partition(":")
         key, value = key.strip().lower(), value.strip()
-        if key == "user-agent":
-            if not re.fullmatch(r"[a-zA-Z_-]+|\*", value):
-                continue
-            if rules or delays:
+        if key == "user-agent" or re.match(r"^user-agent[\s=]", key):
+            agent = robots_agent(value) if key == "user-agent" and separator else None
+            # RFC 9309 groups share consecutive User-agent lines before their rules.
+            # Isolate malformed values so neither neighboring group inherits their rules.
+            if agents and (rules or delays or agent is None or agents[-1] is None):
                 yield agents, rules, delays
                 agents, rules, delays = [], [], []
-            agents.append(value.lower())
-        elif agents and key in {"allow", "disallow"}:
+            agents.append(agent)
+        elif separator and agents and key in {"allow", "disallow"}:
             rules.append((key == "allow", value))
-        elif agents and key == "crawl-delay":
+        elif separator and agents and key == "crawl-delay":
             delays.append(value)
     if agents:
         yield agents, rules, delays
@@ -272,11 +282,15 @@ def robots_policy(body, resource):
         product = "*"
     path = comparison_text(resource)
     best = (-1, True)
-    delay = 0.0
+    deny_all = False
+    delay = Decimal(0)
     for agents, rules, delays in groups:
         if product not in agents:
             continue
         for allowed, pattern in rules:
+            # Compatibility: a bare Disallow: * expresses a blanket refusal.
+            if not allowed and pattern == "*":
+                deny_all = True
             if not pattern.startswith("/"):
                 continue
             anchored = pattern.endswith("$")
@@ -287,11 +301,8 @@ def robots_policy(body, resource):
         for value in delays:
             if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
                 raise ObservationError("Invalid Crawl-delay")
-            seconds = float(value)
-            if not math.isfinite(seconds):
-                raise ObservationError("Crawl-delay is outside the supported range")
-            delay = max(delay, seconds)
-    return best[1] or resource == "/robots.txt", delay
+            delay = max(delay, Decimal(value))
+    return (best[1] and not deny_all) or resource == "/robots.txt", delay
 
 
 class TitleParser(HTMLParser):
@@ -363,7 +374,7 @@ def observe(url):
         record["robots_result"] = "error"
         robots = fetch(target, address, "/robots.txt")
         record["robots_http_status"] = robots.status
-        delay = 0.0
+        delay = Decimal(0)
         if robots.status in {404, 410}:
             record.update(robots_result="missing", robots_allowed=True)
         elif robots.status in REDIRECTS:
@@ -380,16 +391,15 @@ def observe(url):
             record.update(robots_result="checked", robots_allowed=allowed)
             if not allowed:
                 raise ObservationError("robots.txt disallows this URL")
+            if delay > MAX_CRAWL_DELAY:
+                raise ObservationError(f"Crawl-delay exceeds {MAX_CRAWL_DELAY} seconds")
 
         if target.resource == "/robots.txt":
             response = robots
         else:
             robots.body.clear()
             if delay:
-                try:
-                    time.sleep(delay)
-                except OverflowError:
-                    raise ObservationError("Crawl-delay is outside the supported range") from None
+                time.sleep(float(delay))
             started = time.monotonic()
             try:
                 response = fetch(target, address, target.resource)

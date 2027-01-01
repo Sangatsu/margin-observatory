@@ -100,6 +100,66 @@ Allow: /
         self.assertFalse(record["robots_allowed"])
         self.assertEqual(record["result"], "stopped")
 
+    def test_ai2bot_allow_does_not_override_margin_observer_disallow(self):
+        rules = b"User-agent: MarginObserverBot\nDisallow: /\nUser-agent: AI2Bot\nAllow: /\n"
+        transports = self.responses(reply(body=rules))
+        record = bot.observe(URL)
+        self.assert_requests(["/robots.txt"], transports)
+        self.assertFalse(record["robots_allowed"])
+        self.assertEqual(record["result"], "stopped")
+
+    def test_mj12bot_disallow_does_not_apply_to_margin_observer(self):
+        rules = b"User-agent: MJ12bot\nDisallow: /\n"
+        for policy in (rules, b"User-agent: MarginObserverBot\nAllow: /zoo\n" + rules):
+            with self.subTest(policy=policy):
+                self.socket.reset_mock()
+                transports = self.responses(reply(body=policy), reply())
+                record = bot.observe(URL)
+                self.assert_requests(["/robots.txt", "/zoo"], transports)
+                self.assertTrue(record["robots_allowed"])
+                self.assertEqual(record["result"], "observed")
+
+    def test_version_qualified_group_is_merged_with_bare_product_group(self):
+        rules = (
+            b"User-agent: MarginObserverBot\nDisallow: /elsewhere\n"
+            b"User-agent: marginobserverbot/1.0\nDisallow: /\n"
+            b"User-agent: *\nAllow: /\n"
+        )
+        transports = self.responses(reply(body=rules))
+        record = bot.observe(URL)
+        self.assert_requests(["/robots.txt"], transports)
+        self.assertFalse(record["robots_allowed"])
+        self.assertEqual(record["result"], "stopped")
+
+    def test_bare_disallow_star_is_a_blanket_refusal_for_applicable_groups(self):
+        for agent in (b"MarginObserverBot", b"*"):
+            with self.subTest(agent=agent):
+                self.socket.reset_mock()
+                rules = b"User-agent: " + agent + b"\nDisallow: *\nAllow: /zoo\n"
+                transports = self.responses(reply(body=rules))
+                record = bot.observe(URL)
+                self.assert_requests(["/robots.txt"], transports)
+                self.assertFalse(record["robots_allowed"])
+                self.assertEqual(record["result"], "stopped")
+
+    def test_unknown_or_malformed_user_agent_keeps_rules_in_its_own_group(self):
+        for header in (b"User-agent: SomeBot/2.1", b"User-agent: Bad Bot/1.0",
+                       b"User-agent:", b"User-agent BadBot", b"User-agent=BadBot"):
+            with self.subTest(header=header):
+                rules = (
+                    b"User-agent: MarginObserverBot\nDisallow: /zoo\n"
+                    + header + b"\nAllow: /zoo\n"
+                    b"User-agent: *\nAllow: /\n"
+                )
+                self.assertFalse(bot.robots_policy(rules, "/zoo")[0])
+
+        rules = b"User-agent: MarginObserverBot\nUser-agent: Bad Bot\nDisallow: /\n"
+        self.assertTrue(bot.robots_policy(rules, "/zoo")[0])
+        rules = b"User-agent: Bad Bot\nUser-agent: MarginObserverBot\nDisallow: /\n"
+        self.assertFalse(bot.robots_policy(rules, "/zoo")[0])
+        rules = b"User-agent: MarginObserverBot\nUser-agent: OtherBot\nDisallow: /\n"
+        self.assertFalse(bot.robots_policy(rules, "/zoo")[0])
+
     def test_robots_percent_escapes_anchors_queries_and_allow_ties(self):
         rules = """User-agent: *
 Disallow: /動物$
@@ -153,6 +213,32 @@ Allow: /same
             sleep.side_effect = lambda _: self.assertEqual(self.socket.call_count, 1)
             self.assertEqual(bot.observe(URL)["result"], "observed")
             sleep.assert_called_once_with(1.5)
+
+    def test_longest_crawl_delay_can_be_exactly_sixty_seconds(self):
+        rules = (
+            b"User-agent: MarginObserverBot\nCrawl-delay: 15\n"
+            b"User-agent: MarginObserverBot/1.0\nCrawl-delay: 60.0\n"
+        )
+        transports = self.responses(reply(body=rules), reply())
+        with patch.object(bot.time, "sleep") as sleep:
+            record = bot.observe(URL)
+        sleep.assert_called_once_with(60)
+        self.assert_requests(["/robots.txt", "/zoo"], transports)
+        self.assertEqual(record["result"], "observed")
+
+    def test_crawl_delay_over_sixty_stops_without_waiting_or_fetching(self):
+        for delay in (b"61", b"60.000000000000000001"):
+            with self.subTest(delay=delay):
+                self.socket.reset_mock()
+                rules = b"User-agent: *\nCrawl-delay: " + delay + b"\n"
+                transports = self.responses(reply(body=rules))
+                with patch.object(bot.time, "sleep") as sleep:
+                    record = bot.observe(URL)
+                sleep.assert_not_called()
+                self.assert_requests(["/robots.txt"], transports)
+                self.assertTrue(record["robots_allowed"])
+                self.assertEqual(record["result"], "stopped")
+                self.assertIn("Crawl-delay exceeds 60 seconds", record["reason"])
 
     def test_redirects_are_recorded_and_never_followed(self):
         redirect = reply(302, headers=("Location: https://other.example/moved?token=secret",))
