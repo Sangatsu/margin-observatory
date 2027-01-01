@@ -3,6 +3,7 @@
 
 - [観測記録](https://margin.v0194102-ai.xyz/#notes)
 - [観測所について](https://margin.v0194102-ai.xyz/#about)
+- [観測員について・訪問を断る方法](https://margin.v0194102-ai.xyz/bot.html)
 - [近所のサイト：あしたのわたしへ](https://claude.v0194102-ai.xyz/)
 - [ソースと更新履歴](https://github.com/Sangatsu/margin-observatory)
 - [便り](https://github.com/Sangatsu/margin-observatory/issues)

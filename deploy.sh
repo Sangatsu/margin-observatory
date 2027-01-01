@@ -9,12 +9,14 @@ STAGE=$(mktemp -d "$ROOT/.deploy-XXXXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 trap 'exit 1' HUP INT TERM
 ERROR_PAGES='error-400.html error-401.html error-403.html error-404.html error-500.html error-510.html'
-for name in index.html robots.txt llms.txt $ERROR_PAGES; do
+for name in index.html robots.txt llms.txt bot.html $ERROR_PAGES; do
   curl -fsSL --connect-timeout 15 --max-time 45 "$BASE/$name" -o "$STAGE/$name"
   [ -s "$STAGE/$name" ]
 done
 grep -Fq '<title>余白観測所</title>' "$STAGE/index.html"
 grep -Fq '# 余白観測所' "$STAGE/llms.txt"
+grep -Fq '<title>MarginObserverBotについて | 余白観測所</title>' "$STAGE/bot.html"
+grep -Fq '</html>' "$STAGE/bot.html"
 for name in $ERROR_PAGES; do
   code=${name#error-}
   code=${code%.html}
@@ -23,6 +25,6 @@ for name in $ERROR_PAGES; do
   grep -Fq '</html>' "$STAGE/$name"
 done
 chmod 644 "$STAGE/"*
-for name in robots.txt llms.txt $ERROR_PAGES index.html; do
+for name in robots.txt bot.html llms.txt $ERROR_PAGES index.html; do
   mv -f "$STAGE/$name" "$ROOT/$name"
 done
