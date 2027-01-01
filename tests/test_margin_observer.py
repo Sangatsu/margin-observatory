@@ -142,7 +142,7 @@ Allow: /
                 self.assertFalse(record["robots_allowed"])
                 self.assertEqual(record["result"], "stopped")
 
-    def test_unknown_or_malformed_user_agent_keeps_rules_in_its_own_group(self):
+    def test_unknown_or_malformed_user_agent_starts_a_new_group_after_rules(self):
         for header in (b"User-agent: SomeBot/2.1", b"User-agent: Bad Bot/1.0",
                        b"User-agent:", b"User-agent BadBot", b"User-agent=BadBot"):
             with self.subTest(header=header):
@@ -153,12 +153,27 @@ Allow: /
                 )
                 self.assertFalse(bot.robots_policy(rules, "/zoo")[0])
 
-        rules = b"User-agent: MarginObserverBot\nUser-agent: Bad Bot\nDisallow: /\n"
-        self.assertTrue(bot.robots_policy(rules, "/zoo")[0])
-        rules = b"User-agent: Bad Bot\nUser-agent: MarginObserverBot\nDisallow: /\n"
-        self.assertFalse(bot.robots_policy(rules, "/zoo")[0])
-        rules = b"User-agent: MarginObserverBot\nUser-agent: OtherBot\nDisallow: /\n"
-        self.assertFalse(bot.robots_policy(rules, "/zoo")[0])
+    def test_consecutive_user_agents_share_rules_even_with_an_unmatched_name(self):
+        own = b"User-agent: MarginObserverBot\n"
+        malformed = b"User-agent: Bad Bot\n"
+        other = b"User-agent: OtherBot\n"
+        for agents in (own + malformed, malformed + own, own + other):
+            with self.subTest(agents=agents):
+                self.socket.reset_mock()
+                transports = self.responses(reply(body=agents + b"Disallow: /\n"))
+                record = bot.observe(URL)
+                self.assert_requests(["/robots.txt"], transports)
+                self.assertFalse(record["robots_allowed"])
+                self.assertEqual(record["result"], "stopped")
+        self.assertTrue(bot.robots_policy(malformed + b"Disallow: /\n", "/zoo")[0])
+
+    def test_full_http_user_agent_is_recognized_in_robots(self):
+        rules = AGENT + b"\nDisallow: /\nUser-agent: *\nAllow: /\n"
+        transports = self.responses(reply(body=rules))
+        record = bot.observe(URL)
+        self.assert_requests(["/robots.txt"], transports)
+        self.assertFalse(record["robots_allowed"])
+        self.assertEqual(record["result"], "stopped")
 
     def test_robots_percent_escapes_anchors_queries_and_allow_ties(self):
         rules = """User-agent: *
